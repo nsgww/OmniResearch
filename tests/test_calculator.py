@@ -1,6 +1,6 @@
 import pytest
 
-from tool_agent.calculator import (
+from omniresearch.tools.calculator import (
     CalculatorError,
     CalculatorTool,
     evaluate_expression,

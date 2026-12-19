@@ -3,9 +3,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tool_agent.agent import ToolCallingAgent
-from tool_agent.calculator import CalculatorTool
-from tool_agent.ollama_model import OllamaModel
+from omniresearch.agent.loop import ToolCallingAgent
+from omniresearch.models.ollama import OllamaModel
+from omniresearch.tools.calculator import CalculatorTool
 
 
 class OllamaHandler(BaseHTTPRequestHandler):

@@ -44,13 +44,16 @@ class AssistantTurn:
     raw: dict[str, Any] | None = None
 
 
-class Model(Protocol):
+class BaseModel(Protocol):
     def complete(
         self,
         messages: Sequence[dict[str, Any]],
         tools: Sequence[ToolSpec],
     ) -> AssistantTurn:
         ...
+
+
+Model = BaseModel
 
 
 class Tool(Protocol):

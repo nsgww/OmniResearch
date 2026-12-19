@@ -1,4 +1,4 @@
-from tool_agent.demo_model import extract_expression
+from omniresearch.models.demo import extract_expression
 
 
 def test_extracts_expression_from_chinese_task() -> None:

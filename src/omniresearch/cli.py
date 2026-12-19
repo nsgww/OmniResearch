@@ -4,17 +4,18 @@ import argparse
 import os
 import sys
 
-from .agent import AgentError, AgentEvent, ToolCallingAgent
-from .calculator import CalculatorTool
-from .demo_model import DemoModel
-from .ollama_model import OllamaModel
-from .openai_model import OpenAICompatibleModel
-from .types import ModelError
+from .agent.loop import AgentError, AgentEvent, ToolCallingAgent
+from .models.base import ModelError
+from .models.demo import DemoModel
+from .models.ollama import OllamaModel
+from .models.openai import OpenAICompatibleModel
+from .tools.calculator import CalculatorTool
+from .tools.search import SearchTool
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="tool-agent",
+        prog="omniresearch",
         description="Run a minimal tool-calling agent.",
     )
     parser.add_argument("task", nargs="+", help="task for the agent")
@@ -30,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="model name (for Ollama or OpenAI-compatible API)")
     parser.add_argument("--base-url", help="Ollama or OpenAI-compatible API base URL")
     parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument(
+        "--search-url",
+        default=os.getenv("SEARCH_URL"),
+        help="optional JSON search endpoint; enables the search tool",
+    )
     return parser
 
 
@@ -99,9 +105,18 @@ def main(argv: list[str] | None = None) -> int:
         print("提示: 未使用真实 LLM，当前为离线演示模型。", flush=True)
         model = DemoModel()
 
+    tools = [CalculatorTool()]
+    if args.search_url:
+        tools.append(
+            SearchTool(
+                endpoint=args.search_url,
+                api_key=os.getenv("SEARCH_API_KEY"),
+            )
+        )
+
     agent = ToolCallingAgent(
         model=model,
-        tools=[CalculatorTool()],
+        tools=tools,
         max_steps=args.max_steps,
         on_event=_event_printer,
     )

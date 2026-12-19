@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Sequence
 
-from .types import AssistantTurn, ToolCall, ToolSpec
+from .base import AssistantTurn, ToolCall, ToolSpec
 
 
 _EXPRESSION_CHARS = set("0123456789.+-*/%^()×÷−–— ")

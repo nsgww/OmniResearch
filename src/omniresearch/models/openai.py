@@ -5,7 +5,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Sequence
 
-from .types import AssistantTurn, ModelError, ToolCall, ToolSpec
+from .base import AssistantTurn, ModelError, ToolCall, ToolSpec
 
 
 class OpenAICompatibleModel:
@@ -43,7 +43,7 @@ class OpenAICompatibleModel:
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "minimal-tool-agent/0.1",
+                "User-Agent": "omniresearch/0.1",
             },
             method="POST",
         )

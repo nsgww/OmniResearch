@@ -4,7 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-from .types import AssistantTurn, Model, Tool, ToolCall, ToolSpec
+from ..models.base import AssistantTurn, Model, Tool, ToolCall, ToolSpec
+from ..tools.registry import ToolRegistry
 
 
 class AgentError(RuntimeError):
@@ -51,16 +52,17 @@ class ToolCallingAgent:
     def __init__(
         self,
         model: Model,
-        tools: Sequence[Tool],
+        tools: Sequence[Tool] | ToolRegistry,
         max_steps: int = 8,
         on_event: Callable[[AgentEvent], None] | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
         self.model = model
-        self.tools = {tool.spec.name: tool for tool in tools}
-        if len(self.tools) != len(tools):
-            raise ValueError("tool names must be unique")
+        self.registry = (
+            tools if isinstance(tools, ToolRegistry) else ToolRegistry(tools)
+        )
+        self.tools = self.registry
         self.max_steps = max_steps
         self.on_event = on_event
 
@@ -73,12 +75,11 @@ class ToolCallingAgent:
             {"role": "user", "content": task.strip()},
         ]
         events: list[AgentEvent] = []
-        specs = [tool.spec for tool in self.tools.values()]
+        specs = self.registry.specs()
 
         for step in range(1, self.max_steps + 1):
             turn = self.model.complete(messages, specs)
-            assistant_message = self._assistant_message(turn)
-            messages.append(assistant_message)
+            messages.append(self._assistant_message(turn))
             self._emit(
                 events,
                 AgentEvent(
@@ -168,33 +169,7 @@ class ToolCallingAgent:
                 "tool": call.name,
                 "error": f"invalid tool arguments: {call.arguments_error}",
             }
-
-        tool = self.tools.get(call.name)
-        if tool is None:
-            return {
-                "ok": False,
-                "tool": call.name,
-                "error": f"unknown tool: {call.name}",
-                "available_tools": sorted(self.tools),
-            }
-
-        if not isinstance(call.arguments, dict):
-            return {
-                "ok": False,
-                "tool": call.name,
-                "error": "tool arguments must be a JSON object",
-            }
-
-        try:
-            value = tool.execute(call.arguments)
-        except Exception as exc:
-            return {
-                "ok": False,
-                "tool": call.name,
-                "error": f"{type(exc).__name__}: {exc}",
-            }
-
-        return {"ok": True, "tool": call.name, "result": value}
+        return self.registry.execute(call.name, call.arguments)
 
     def _emit(self, events: list[AgentEvent], event: AgentEvent) -> None:
         events.append(event)

@@ -3,16 +3,17 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "minimal-tool-agent"
+name = "omniresearch"
 version = "0.1.0"
 description = "A minimal tool-calling agent implemented from scratch."
 requires-python = ">=3.10"
 dependencies = []
 
 [tool.setuptools.packages.find]
-include = ["tool_agent*"]
+where = ["src"]
+include = ["omniresearch*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = ["src"]
 

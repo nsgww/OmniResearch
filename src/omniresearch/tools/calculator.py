@@ -4,7 +4,7 @@ import ast
 import math
 from typing import Any
 
-from .types import ToolSpec
+from ..models.base import ToolSpec
 
 
 class CalculatorError(ValueError):

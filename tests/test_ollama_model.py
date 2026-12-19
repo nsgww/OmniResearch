@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from tool_agent.ollama_model import OllamaModel
-from tool_agent.types import ModelError, ToolSpec
+from omniresearch.models.base import ModelError, ToolSpec
+from omniresearch.models.ollama import OllamaModel
 
 
 class FakeResponse:
@@ -48,7 +48,7 @@ def test_ollama_request_and_tool_call_parsing(monkeypatch: pytest.MonkeyPatch) -
         )
 
     monkeypatch.setattr(
-        "tool_agent.ollama_model.urllib.request.urlopen",
+        "omniresearch.models.ollama.urllib.request.urlopen",
         fake_urlopen,
     )
     model = OllamaModel("qwen3", base_url="127.0.0.1:11434")
@@ -127,7 +127,7 @@ def test_ollama_accepts_string_arguments(monkeypatch: pytest.MonkeyPatch) -> Non
         )
 
     monkeypatch.setattr(
-        "tool_agent.ollama_model.urllib.request.urlopen",
+        "omniresearch.models.ollama.urllib.request.urlopen",
         fake_urlopen,
     )
     turn = OllamaModel("qwen3").complete(
@@ -143,7 +143,7 @@ def test_ollama_reports_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
         return FakeResponse({"error": "model not found"})
 
     monkeypatch.setattr(
-        "tool_agent.ollama_model.urllib.request.urlopen",
+        "omniresearch.models.ollama.urllib.request.urlopen",
         fake_urlopen,
     )
 
@@ -161,7 +161,7 @@ def test_ollama_accepts_plain_text_response(monkeypatch: pytest.MonkeyPatch) -> 
         )
 
     monkeypatch.setattr(
-        "tool_agent.ollama_model.urllib.request.urlopen",
+        "omniresearch.models.ollama.urllib.request.urlopen",
         fake_urlopen,
     )
     turn = OllamaModel("qwen3").complete(
