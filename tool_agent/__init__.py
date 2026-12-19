@@ -1,6 +1,7 @@
 from .agent import AgentError, AgentEvent, AgentResult, ToolCallingAgent
 from .calculator import CalculatorError, CalculatorTool, evaluate_expression
-from .types import AssistantTurn, ToolCall, ToolSpec
+from .ollama_model import OllamaModel
+from .types import AssistantTurn, ModelError, ToolCall, ToolSpec
 
 __all__ = [
     "AgentError",
@@ -9,6 +10,8 @@ __all__ = [
     "AssistantTurn",
     "CalculatorError",
     "CalculatorTool",
+    "ModelError",
+    "OllamaModel",
     "ToolCall",
     "ToolCallingAgent",
     "ToolSpec",

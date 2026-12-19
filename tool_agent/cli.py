@@ -7,7 +7,9 @@ import sys
 from .agent import AgentError, AgentEvent, ToolCallingAgent
 from .calculator import CalculatorTool
 from .demo_model import DemoModel
-from .openai_model import ModelError, OpenAICompatibleModel
+from .ollama_model import OllamaModel
+from .openai_model import OpenAICompatibleModel
+from .types import ModelError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -18,12 +20,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("task", nargs="+", help="task for the agent")
     parser.add_argument(
         "--provider",
-        choices=("auto", "openai", "demo"),
+        choices=("auto", "ollama", "openai", "demo"),
         default="auto",
-        help="model provider; auto uses OpenAI when OPENAI_API_KEY is set",
+        help=(
+            "model provider; auto uses OpenAI when OPENAI_API_KEY is set, "
+            "Ollama when OLLAMA_MODEL/OLLAMA_BASE_URL/OLLAMA_HOST is set"
+        ),
     )
-    parser.add_argument("--model", help="OpenAI-compatible model name")
-    parser.add_argument("--base-url", help="OpenAI-compatible API base URL")
+    parser.add_argument("--model", help="model name (for Ollama or OpenAI-compatible API)")
+    parser.add_argument("--base-url", help="Ollama or OpenAI-compatible API base URL")
     parser.add_argument("--max-steps", type=int, default=8)
     return parser
 
@@ -46,12 +51,38 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     task = " ".join(args.task)
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    ollama_model_name = args.model or os.getenv("OLLAMA_MODEL", "").strip()
+    ollama_configured = bool(
+        ollama_model_name
+        or os.getenv("OLLAMA_BASE_URL")
+        or os.getenv("OLLAMA_HOST")
+    )
 
     provider = args.provider
     if provider == "auto":
-        provider = "openai" if api_key else "demo"
+        if api_key:
+            provider = "openai"
+        elif ollama_configured:
+            provider = "ollama"
+        else:
+            provider = "demo"
 
-    if provider == "openai":
+    if provider == "ollama":
+        if not ollama_model_name:
+            print(
+                "错误: 使用 Ollama 模式需要 --model 或 OLLAMA_MODEL。",
+                file=sys.stderr,
+            )
+            return 2
+        base_url = (
+            args.base_url
+            or os.getenv("OLLAMA_BASE_URL")
+            or os.getenv("OLLAMA_HOST")
+            or "http://127.0.0.1:11434"
+        )
+        model = OllamaModel(model=ollama_model_name, base_url=base_url)
+        print(f"使用 Ollama: {ollama_model_name} @ {base_url}", flush=True)
+    elif provider == "openai":
         if not api_key:
             print(
                 "错误: 使用 OpenAI-compatible 模式需要设置 OPENAI_API_KEY。",
@@ -65,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
             or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
     else:
-        print("提示: 未使用真实 LLM，当前为离线演示模型。")
+        print("提示: 未使用真实 LLM，当前为离线演示模型。", flush=True)
         model = DemoModel()
 
     agent = ToolCallingAgent(

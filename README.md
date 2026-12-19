@@ -28,7 +28,37 @@ python -m tool_agent "帮我计算 128 * 37"
 
 ## 接入真实模型
 
-项目使用 OpenAI-compatible Chat Completions 接口，只需要标准库，不需要安装 SDK：
+### 使用本机 Ollama
+
+项目使用 Ollama 原生 `/api/chat` 接口，支持 Ollama 的 tool calling。先确认 Ollama 正在运行，并已安装支持工具调用的模型：
+
+```powershell
+ollama serve
+ollama list
+ollama pull qwen3
+```
+
+然后运行：
+
+```powershell
+python -m tool_agent --provider ollama --model qwen3 "帮我计算 128 * 37"
+```
+
+也可以通过环境变量配置：
+
+```powershell
+$env:OLLAMA_MODEL = "qwen3"
+$env:OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+python -m tool_agent "帮我计算 128 * 37"
+```
+
+`OLLAMA_BASE_URL` 也可以使用 `OLLAMA_HOST`，例如 `127.0.0.1:11434`，程序会自动补全 `http://`。`--provider auto` 在检测到 `OLLAMA_MODEL`、`OLLAMA_BASE_URL` 或 `OLLAMA_HOST` 时会选择 Ollama。
+
+建议使用支持工具调用的模型，例如 `qwen3`、`qwen2.5` 或 `llama3.1`。如果模型不支持 tools，Ollama 可能只返回普通文本，不会产生工具调用。
+
+### 使用 OpenAI-compatible API
+
+项目也支持 OpenAI-compatible Chat Completions 接口，只需要标准库，不需要安装 SDK：
 
 ```powershell
 $env:OPENAI_API_KEY = "your-api-key"
@@ -48,7 +78,7 @@ python -m tool_agent --provider openai "帮我计算 128 * 37"
 常用参数：
 
 ```text
---provider auto|openai|demo
+--provider auto|ollama|openai|demo
 --model MODEL
 --base-url URL
 --max-steps N
@@ -59,6 +89,7 @@ python -m tool_agent --provider openai "帮我计算 128 * 37"
 - `tool_agent/agent.py`: Agent 主循环、工具调度、错误回传、事件记录。
 - `tool_agent/types.py`: 模型、工具、工具调用的数据协议。
 - `tool_agent/calculator.py`: 基于 AST 白名单的安全计算器，不使用 `eval`。
+- `tool_agent/ollama_model.py`: Ollama 原生 `/api/chat` 工具调用适配器。
 - `tool_agent/openai_model.py`: OpenAI-compatible 模型适配器。
 - `tool_agent/demo_model.py`: 无 API Key 时的脚本化演示模型。
 - `tests/`: 计算器、Agent 循环和演示模型测试。

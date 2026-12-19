@@ -4,6 +4,10 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
 
+class ModelError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -19,6 +23,9 @@ class ToolSpec:
                 "parameters": self.parameters,
             },
         }
+
+    def to_ollama_tool(self) -> dict[str, Any]:
+        return self.to_openai_tool()
 
 
 @dataclass(frozen=True)

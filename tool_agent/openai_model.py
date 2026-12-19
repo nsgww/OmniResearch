@@ -5,11 +5,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Sequence
 
-from .types import AssistantTurn, ToolCall, ToolSpec
-
-
-class ModelError(RuntimeError):
-    pass
+from .types import AssistantTurn, ModelError, ToolCall, ToolSpec
 
 
 class OpenAICompatibleModel:
