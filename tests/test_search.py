@@ -13,8 +13,12 @@ class SearchHandler(BaseHTTPRequestHandler):
     requests: list[dict[str, Any]] = []
 
     def do_GET(self) -> None:
+        try:
+            auth = self.headers["Authorization"]
+        except KeyError:
+            auth = ""
         self.__class__.requests.append(
-            {"path": self.path, "authorization": self.headers.get("Authorization")}
+            {"path": self.path, "authorization": auth}
         )
         body = json.dumps(
             {
@@ -102,4 +106,3 @@ def test_search_tool_reports_invalid_endpoint_response(
 
     with pytest.raises(SearchError, match="invalid JSON"):
         SearchTool("https://example.com/search").execute({"query": "x"})
-

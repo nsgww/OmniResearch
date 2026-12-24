@@ -43,6 +43,22 @@ def validate_arguments(
     return arguments
 
 
+def validate_value(
+    schema: dict[str, Any],
+    value: Any,
+    path: str = "$",
+) -> Any:
+    """Validate any value against the same JSON Schema subset.
+
+    This is used for tool results, where the root value does not have to be an
+    object. ``validate_arguments`` remains the stricter object-only entry point.
+    """
+    if not isinstance(schema, dict):
+        raise ValidationError(path, "schema must be an object")
+    _validate_value(schema, value, path)
+    return value
+
+
 def _validate_object(schema: dict[str, Any], value: dict[str, Any], path: str) -> None:
     properties = schema.get("properties", {})
     if not isinstance(properties, dict):
@@ -106,10 +122,14 @@ def _validate_value(schema: Any, value: Any, path: str) -> None:
         if isinstance(max_length, int) and len(value) > max_length:
             raise ValidationError(path, f"length must be <= {max_length}")
 
-    if isinstance(value, dict) and schema.get("type") == "object":
+    if isinstance(value, dict) and _type_includes(schema.get("type"), "object"):
         _validate_object(schema, value, path)
 
-    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+    if (
+        isinstance(value, list)
+        and _type_includes(schema.get("type"), "array")
+        and isinstance(schema.get("items"), dict)
+    ):
         for index, item in enumerate(value):
             _validate_value(schema["items"], item, f"{path}[{index}]")
 
@@ -129,6 +149,14 @@ def _matches_type(expected: str | list[str], value: Any) -> bool:
     if python_type is None:
         raise ValidationError("$", f"unsupported schema type: {expected}")
     return isinstance(value, python_type)
+
+
+def _type_includes(expected: str | list[str] | None, type_name: str) -> bool:
+    if expected is None:
+        return True
+    if isinstance(expected, list):
+        return type_name in expected
+    return expected == type_name
 
 
 def _type_name(value: Any) -> str:

@@ -6,6 +6,7 @@ from typing import Any, Callable, Sequence
 
 from ..models.base import AssistantTurn, Model, Tool, ToolCall, ToolSpec
 from ..tools.registry import ToolRegistry
+from ..tools.result import ToolResult
 
 
 class AgentError(RuntimeError):
@@ -124,13 +125,14 @@ class ToolCallingAgent:
                         },
                     ),
                 )
-                result = self._execute_tool(call)
+                tool_result = self._execute_tool(call)
+                payload = tool_result.to_model_content()
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": call.id,
                         "name": call.name,
-                        "content": _json_dumps(result),
+                        "content": _json_dumps(payload),
                     }
                 )
                 self._emit(
@@ -138,7 +140,16 @@ class ToolCallingAgent:
                     AgentEvent(
                         kind="tool_result",
                         step=step,
-                        data={"id": call.id, "name": call.name, "result": result},
+                        data={
+                            "id": call.id,
+                            "name": call.name,
+                            "ok": tool_result.ok,
+                            "tool": tool_result.effective_tool,
+                            "retryable": tool_result.retryable,
+                            "used_fallback": tool_result.used_fallback,
+                            "attempts": tool_result.attempts,
+                            "result": payload,
+                        },
                     ),
                 )
 
@@ -162,14 +173,19 @@ class ToolCallingAgent:
             ]
         return message
 
-    def _execute_tool(self, call: ToolCall) -> dict[str, Any]:
+    def _execute_tool(self, call: ToolCall) -> ToolResult:
         if call.arguments_error:
-            return {
-                "ok": False,
-                "tool": call.name,
-                "error": f"invalid tool arguments: {call.arguments_error}",
-            }
-        return self.registry.execute(call.name, call.arguments)
+            return ToolResult.failure(
+                tool=call.name,
+                error=f"invalid tool arguments: {call.arguments_error}",
+                tool_call_id=call.id,
+                stage="arguments",
+            )
+        return self.registry.execute_result(
+            call.name,
+            call.arguments,
+            tool_call_id=call.id,
+        )
 
     def _emit(self, events: list[AgentEvent], event: AgentEvent) -> None:
         events.append(event)

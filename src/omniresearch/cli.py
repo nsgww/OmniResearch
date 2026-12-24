@@ -10,6 +10,8 @@ from .models.demo import DemoModel
 from .models.ollama import OllamaModel
 from .models.openai import OpenAICompatibleModel
 from .tools.calculator import CalculatorTool
+from .tools.policy import RetryPolicy, ToolPolicy
+from .tools.registry import ToolRegistry
 from .tools.search import SearchTool
 
 
@@ -31,6 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="model name (for Ollama or OpenAI-compatible API)")
     parser.add_argument("--base-url", help="Ollama or OpenAI-compatible API base URL")
     parser.add_argument("--max-steps", type=int, default=8)
+    parser.add_argument(
+        "--tool-retries",
+        type=int,
+        default=0,
+        help="retry budget per tool for transient failures (default: 0)",
+    )
     parser.add_argument(
         "--search-url",
         default=os.getenv("SEARCH_URL"),
@@ -114,9 +122,19 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
+    if args.tool_retries < 0:
+        print("错误: --tool-retries 不能为负数。", file=sys.stderr)
+        return 2
+
+    registry = ToolRegistry(tools)
+    if args.tool_retries:
+        policy = ToolPolicy(retry=RetryPolicy(max_retries=args.tool_retries))
+        for name in registry.names():
+            registry.set_policy(name, policy)
+
     agent = ToolCallingAgent(
         model=model,
-        tools=tools,
+        tools=registry,
         max_steps=args.max_steps,
         on_event=_event_printer,
     )

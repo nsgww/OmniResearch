@@ -71,7 +71,7 @@ for step in range(1, max_steps + 1):
 
 这个结果会作为 `role=tool` 消息写回对话，让模型有机会修正参数或换一种做法。这样设计是因为 Agent 的价值之一就是根据反馈调整行动；如果第一次工具失败就抛异常退出，很多可恢复场景会被直接中断。
 
-代价是错误恢复依赖模型判断。如果模型反复调用同一个失败工具，循环只能靠 `max_steps` 终止，而不是靠“智能重试策略”。
+代价是错误恢复仍然依赖模型判断。工具层的重试和备用链只覆盖“同一工具瞬时失败”这类情况；如果模型反复选择同一个必然失败的工具，循环仍只能靠 `max_steps` 终止。
 
 ### 1.5 用标准库实现模型适配器
 
@@ -154,14 +154,36 @@ step 2
 
 - 参数校验必须在执行前发生。
 - 未知工具、参数错误、工具异常需要统一返回格式。
-- 未来加权限、审计、超时、限流时，不应该修改 Agent Loop。
+- 权限、审计、超时、限流等横切能力也可以集中在这里，而不是散落到 Agent Loop。
+
+### 3.1 执行治理层
+
+每个工具可以绑定一个 `ToolPolicy`，把执行策略从 Agent Loop 和工具实现中抽出来：
+
+| 能力 | 配置项 | 行为 |
+| --- | --- | --- |
+| 最大重试次数 | `max_retries` / `RetryPolicy` | `max_retries=2` 表示最多 3 次尝试 |
+| 异常处理 | `retry_on` | 只重试指定异常类型，其余异常立即失败 |
+| 指数退避 | `base_delay`、`backoff_factor`、`max_delay` | 第 n 次重试等待 `base_delay * factor^(n-1)`，受 `max_delay` 截断 |
+| 结果格式验证 | `result_schema` | 用同一套 JSON Schema 子集校验工具返回值 |
+| 语义正确性验证 | `semantic_validator` | 自定义函数 `(arguments, result) -> bool / str / None`，字符串表示失败原因 |
+| 备用工具链 | `fallbacks` | 主工具失败后按顺序尝试备用工具，备用工具可以继续配置备用 |
+| 熔断器 | `circuit_breaker` | 连续失败达到阈值后打开，`reset_timeout` 后进入半开状态试探 |
+
+单个工具的执行顺序是：参数校验 → 熔断检查 → 执行（含重试/退避）→ 结果校验 → 备用链。备用工具会重新做参数校验，因此它的 schema 必须能接受同一份参数。
+
+重试和备用链共用一个 `trail`，最终返回结构里会带上 `attempts`、`chain_errors`、`fallback_from`，方便模型和日志判断到底发生了什么，而不是只看到一个笼统的失败。
 
 当前限制：
 
 - 注册表是进程内对象，不支持跨进程共享或持久化。
 - 只检查工具名非空和是否重名，没有在注册时完整校验 `ToolSpec` 本身。
 - 没有工具版本、权限标签、所有者或调用配额。
-- `execute()` 会捕获所有工具异常并转成错误结果。这能保证循环继续，但也可能把真正的程序缺陷隐藏成普通工具错误。
+- `execute()` 会捕获所有工具异常并转成错误结果（重试耗尽后也一样）。这能保证循环继续，但也可能把真正的程序缺陷隐藏成普通工具错误。
+- 熔断器状态保存在进程内存中，重启即丢失，多进程/多实例之间不共享；失败按“调用”计数，而不是按单次尝试计数。
+- 备用链是深度优先、顺序尝试，没有并行 hedging；`visited` 去重会把菱形依赖当作环直接跳过。
+- 重试没有抖动（jitter），高并发下多个调用可能同步重试。
+- 语义验证器是普通 Python 函数，没有沙箱；不要在其中执行不可信代码。
 
 ## 4. 参数校验与调用
 
@@ -207,6 +229,37 @@ step 2
 
 未知工具、JSON 解析失败、缺少必填参数、多余字段、类型错误都会走这条路径。模型需要根据错误信息自行修正；运行时不会替模型“猜”参数。
 
+### 4.1 结果格式验证与语义校验
+
+参数校验只保证“输入像样”，不能保证“输出可信”，所以工具策略还支持两层结果校验：
+
+```python
+from omniresearch import CalculatorTool, ToolPolicy, ToolRegistry
+
+def positive_result(arguments, result):
+    if result["value"] <= 0:
+        return "value must be positive"
+    return True
+
+registry = ToolRegistry([CalculatorTool()], policies={
+    "calculator": ToolPolicy(
+        max_retries=1,
+        result_schema={
+            "type": "object",
+            "properties": {"value": {"type": "number"}},
+            "required": ["value"],
+        },
+        semantic_validator=positive_result,
+    ),
+})
+```
+
+- 格式验证回答“结构对不对”：字段是否存在、类型是否正确、数值是否越界。
+- 语义验证回答“业务上合不合理”：例如结果必须为正、列表不能为空、计数必须等于输入条数。
+- 校验失败默认参与重试，可通过 `retry_on_invalid_result`、`retry_on_semantic_error` 关闭。
+
+限制是语义规则必须手写，运行时无法自动理解业务含义；校验器抛异常时会被包装成 `semantic validator raised ...`，不会让进程崩溃。
+
 ## 5. 模型适配
 
 ### 5.1 Ollama
@@ -231,7 +284,7 @@ python -m omniresearch --provider ollama --model qwen3 "帮我计算 128 * 37"
 
 - 模型必须支持 tool calling；不支持时可能只返回普通文本。
 - 当前是非流式请求。
-- 没有自动重试和退避。
+- 模型请求本身没有自动重试和退避；工具层重试不会覆盖模型调用失败。
 - 默认超时 120 秒，但没有任务级取消。
 - 不同模型的 tool call 质量差异很大，参数错误需要模型自己恢复。
 
@@ -346,14 +399,16 @@ Authorization: Bearer {SEARCH_API_KEY}   # 可选
 - 不保证模型在最终答案里引用来源。
 - 搜索结果属于不可信外部内容，存在提示词注入风险；当前没有内容清洗或隔离。
 - 搜索端点是操作者配置的；如果允许终端用户任意指定 URL，会引入 SSRF 风险。
-- 没有重试、缓存、限流或调用成本控制。
+- 搜索工具自身不重试、不缓存、不限流；可以在注册表上通过 `ToolPolicy` 统一加重试与结果校验。
 
 ## 7. 测试策略
 
-当前测试套件覆盖 42 个用例，重点是确定性验证：
+当前测试套件覆盖 77 个用例，重点是确定性验证：
 
 - `test_agent.py`：正常调用、连续调用、同一轮多调用、工具失败后恢复、参数错误、未知工具、死循环保护、直接回答。
 - `test_registry.py`：注册、重名拒绝、查找、参数校验、未知工具、原始 JSON 参数解析。
+- `test_tool_policy.py`：重试与指数退避、重试耗尽、不可重试异常、结果格式校验、语义校验、单级/多级备用链、备用环检测、熔断器打开与半开恢复、策略参数校验、Agent 读取重试元数据。
+- `test_tool_result.py`：`ToolResult` 的成功/失败字段、错误阶段、可重试标记、备用工具标记、返回给模型的载荷，以及 Agent 把 `ToolResult` 写入 `role=tool` 消息和事件。
 - `test_calculator.py`：正常运算、符号归一化、非法表达式、除零、超大指数。
 - `test_search.py`：搜索端点调用、结果归一化、Registry 参数校验、非法响应。
 - `test_ollama_model.py`：请求格式、工具调用解析、字符串参数、API 错误、纯文本响应。
@@ -372,6 +427,8 @@ Authorization: Bearer {SEARCH_API_KEY}   # 可选
 - 并发、压力、长时间运行和资源泄漏。
 - 恶意搜索内容导致的提示词注入。
 - 多用户隔离、权限和审计。
+- 多进程/多实例共享的熔断状态和全局重试预算。
+- 真实网络抖动下退避抖动（jitter）的实际效果。
 - Windows/Linux 多平台 CI。
 
 ## 8. 当前限制
@@ -383,7 +440,10 @@ Authorization: Bearer {SEARCH_API_KEY}   # 可选
 | 流式输出     | 不支持                     | 用户必须等待完整响应                          |
 | 取消         | 无任务级取消               | 长请求只能等待超时或终止进程                  |
 | 工具并发     | 串行执行                   | 多个独立工具调用会增加总延迟                  |
-| 重试         | 无自动重试/退避            | 临时网络错误会直接失败                        |
+| 重试         | 按工具可配重试 + 指数退避  | 无抖动、无全局重试预算；默认不重试            |
+| 备用工具     | 按工具配置多级备用链       | 备用工具必须接受同一份参数 schema             |
+| 熔断         | 进程内 closed/open/half-open | 单机内存状态，不跨进程或多实例共享          |
+| 结果校验     | JSON Schema 子集 + 自定义语义函数 | 语义规则需手写，无法自动理解业务含义    |
 | 权限         | 无审批、无沙箱             | 注册的工具会被立即执行，危险工具不应直接接入  |
 | 工具超时     | 仅部分网络工具有 HTTP 超时 | 自定义工具可能无限阻塞                        |
 | 参数校验     | JSON Schema 子集           | 不支持复杂 schema、默认值、类型转换和自动修复 |
@@ -469,6 +529,7 @@ python -m omniresearch "帮我计算 128 * 37"
 --base-url URL
 --max-steps N
 --search-url URL
+--tool-retries N
 ```
 
 ### 10.5 运行测试
@@ -505,6 +566,27 @@ agent = ToolCallingAgent(
 )
 ```
 
+给工具配置重试、备用和结果校验：
+
+```python
+from omniresearch import CalculatorTool, RetryPolicy, ToolPolicy, ToolRegistry
+
+registry = ToolRegistry([CalculatorTool()])
+registry.set_policy(
+    "calculator",
+    ToolPolicy(
+        retry=RetryPolicy(max_retries=2, base_delay=0.5, max_delay=4.0),
+        result_schema={
+            "type": "object",
+            "properties": {"value": {"type": "number"}},
+            "required": ["value"],
+        },
+    ),
+)
+
+agent = ToolCallingAgent(model=model, tools=registry)
+```
+
 ## 12. 代码结构
 
 ```text
@@ -520,6 +602,8 @@ OmniResearch/
 │       ├── tools/
 │       │   ├── __init__.py
 │       │   ├── registry.py
+│       │   ├── result.py
+│       │   ├── policy.py
 │       │   ├── validation.py
 │       │   ├── calculator.py
 │       │   └── search.py
@@ -539,6 +623,8 @@ OmniResearch/
 | ----------------------- | -------------------------- | --------------------------------- |
 | `agent/loop.py`       | 主循环、结束条件、事件记录 | 编排逻辑集中，便于调试和测试      |
 | `tools/registry.py`   | 注册、查找、去重、统一执行 | 工具调用的唯一收口点              |
+| `tools/result.py`     | `ToolResult` 统一结果对象 | 让调用方不依赖临时字典结构        |
+| `tools/policy.py`     | 重试、退避、熔断、备用链、结果校验的策略定义 | 与执行流程解耦，便于单测和按工具覆盖 |
 | `tools/validation.py` | JSON Schema 子集校验       | 与工具契约绑定，不污染 Agent Loop |
 | `tools/calculator.py` | 安全算术工具               | 确定性强，适合作为示例工具        |
 | `tools/search.py`     | 外部搜索适配器             | 网络访问与核心循环解耦            |
@@ -567,3 +653,60 @@ OmniResearch/
 | 工具参数校验和调用     | `src/omniresearch/tools/validation.py` + `ToolRegistry.execute` | 执行前校验；只支持 JSON Schema 子集                   |
 | 连续调用工具和结束条件 | `agent/loop.py` 的 `for step in range(...)`                     | 支持多轮和同轮多调用；串行执行，靠 `max_steps` 兜底 |
 | 正常流程和异常流程测试 | `tests/test_agent.py`、`tests/test_registry.py` 等              | 使用确定性假模型和假 HTTP；不覆盖真实模型质量         |
+
+## 15. 工具执行治理对照
+
+| 能力 | 实现位置 | 设计理由 / 边界 |
+| --- | --- | --- |
+| 工具最大重试次数 | `RetryPolicy.max_retries` / `ToolPolicy.max_retries` | `max_retries` 表示额外重试次数，总尝试次数为 `max_retries + 1`；默认 0，避免把非幂等工具重复执行 |
+| 工具执行异常处理 | `ToolRegistry._run_with_retries` | 只捕获 `Exception` 并转成结构化错误；`retry_on` 控制哪些异常可重试，其余立即失败 |
+| 工具备用关系配置 | `ToolPolicy.fallbacks` | 按名称声明备用工具，顺序尝试；备用工具重新做参数校验 |
+| 结果格式验证 | `ToolPolicy.result_schema` + `validate_value` | 复用参数校验的 JSON Schema 子集；只支持结构级约束 |
+| 语义正确性验证 | `ToolPolicy.semantic_validator` | 业务规则必须手写；返回字符串作为失败原因回传模型 |
+| 多级备用工具链 | `ToolRegistry._try_chain` | 深度优先、带深度上限和环检测；菱形依赖会被当作环跳过 |
+| 指数退避、熔断器 | `RetryPolicy.delay_for` + `CircuitBreaker` | 退避受 `max_delay` 截断，无 jitter；熔断状态仅进程内，不支持多实例共享 |
+
+## 16. ToolResult 设计
+
+`ToolResult` 是工具执行的唯一结果对象，定义在 `src/omniresearch/tools/result.py`。它不是“又一个返回字典”，而是把“执行事实”和“给模型看的内容”分开：
+
+```python
+@dataclass(frozen=True)
+class ToolResult:
+    tool: str
+    ok: bool
+    tool_call_id: str | None = None
+    result: Any = None
+    error: str | None = None
+    error_stage: str | None = None
+    retryable: bool = False
+    attempts: int = 0
+    executed_tool: str | None = None
+    fallback_from: str | None = None
+    errors: tuple[dict[str, Any], ...] = ()
+    available_tools: tuple[str, ...] = ()
+```
+
+字段与问题的对应关系：
+
+| 问题 | 字段 | 说明 |
+| --- | --- | --- |
+| 哪个工具调用产生的 | `tool`、`tool_call_id` | `tool` 是模型请求的工具名；`tool_call_id` 对应 assistant 消息里的调用 id |
+| 是否成功 | `ok` | 唯一的成功判据，不靠 `error is None` 推断 |
+| 失败原因 | `error`、`error_stage`、`errors` | `error` 是给模型看的摘要；`error_stage` 区分 `lookup`、`arguments`、`execute`、`format`、`semantic`、`circuit_breaker`、`fallback`；`errors` 保留每次尝试的明细 |
+| 是否可重试 | `retryable` | 由 `retry_on`、`retry_on_invalid_result`、`retry_on_semantic_error` 决定；参数错误和熔断打开默认不可重试 |
+| 是否用了备用工具 | `fallback_from`、`executed_tool` | `effective_tool` 返回实际执行的工具；`used_fallback` 是便捷属性 |
+| 返回给模型的内容 | `to_model_content()` | 成功时保持紧凑；失败时带 `error_stage`、`retryable` 和 `errors`，让模型能自行修正 |
+
+设计取舍：
+
+- `ToolResult` 只描述事实，不负责重试决策。重试发生在 Registry，`retryable` 只是把“这次失败的类型是否值得再试”告诉上层。
+- `to_model_content()` 是唯一的协议边界。Agent Loop 只通过它生成 `role=tool` 消息，避免内部字段（如 `available_tools`）无条件暴露给模型。
+- `execute()` 保留字典返回值，内部委托 `execute_result()`，所以已有调用方不需要迁移；新代码可以按需使用强类型对象。
+- `errors` 使用元组，保证结果对象不可变，也避免调用方意外修改历史尝试记录。
+
+当前限制：
+
+- `ToolResult` 不包含耗时、token、成本等观测字段；这些应由外部 tracing 补充。
+- 错误仍是字符串摘要，没有稳定错误码；跨语言或跨服务消费时需要额外映射。
+- `retryable` 只表达“按当前策略是否可重试”，不代表一次新的调用一定会成功。
